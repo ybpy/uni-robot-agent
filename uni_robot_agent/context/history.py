@@ -126,12 +126,33 @@ class ContextPolicy(Protocol):
     def select(self, request: ContextRequest) -> ContextDecision: ...
 
 
-def estimate_tokens(value: object) -> int:
-    """Return a stable conservative estimate; policies may supply an exact tokenizer."""
-    encoded = json.dumps(
-        value, ensure_ascii=False, separators=(",", ":"), default=str
-    ).encode()
-    return max(1, (len(encoded) + 3) // 4)
+def estimate_tokens(value: object, *, image_token_allowance: int = 1536) -> int:
+    """Estimate text separately from encoded image transport bytes."""
+    if image_token_allowance < 1:
+        raise ValueError("image_token_allowance must be positive")
+    images = 0
+
+    def text_only(node):
+        nonlocal images
+        if isinstance(node, dict):
+            if isinstance(node.get("type"), str) and node["type"] in {"input_image", "output_image", "image", "image_url"}:
+                images += 1
+                return None
+            inline = node.get("inlineData") or node.get("inline_data")
+            if isinstance(inline, dict) and str(inline.get("mimeType", inline.get("mime_type", ""))).startswith("image/"):
+                images += 1
+                return None
+            return {key: text_only(item) for key, item in node.items()}
+        if isinstance(node, (list, tuple)):
+            return [text_only(item) for item in node]
+        if isinstance(node, str) and node.startswith("data:image/") and ";base64," in node:
+            images += 1
+            return None
+        return node
+
+    encoded = json.dumps(text_only(value), ensure_ascii=False,
+                         separators=(",", ":"), default=str).encode()
+    return max(1, (len(encoded) + 3) // 4) + images * image_token_allowance
 
 
 _CONTEXT_POLICY_REGISTRY: dict[str, Any] = {}

@@ -36,7 +36,7 @@ class ContextBudgetExceeded(ValueError):
 @register_context_policy("sliding_window")
 class SlidingWindowPolicy:
     name = "sliding_window"
-    version = "4"
+    version = "5"
 
     def __init__(
         self,
@@ -48,7 +48,11 @@ class SlidingWindowPolicy:
         keep_observation_blocks: int = 1,
         min_recent_tool_images: int = 3,
         image_eviction_batch_size: int = 20,
+        image_token_allowance: int = 1536,
     ) -> None:
+        if image_token_allowance < 1:
+            raise ValueError("image_token_allowance must be positive")
+        self._image_token_allowance = image_token_allowance
         self._budget = ContextBudget(
             max_estimated_input_tokens=max_estimated_input_tokens,
             target_estimated_input_tokens=target_estimated_input_tokens,
@@ -66,6 +70,7 @@ class SlidingWindowPolicy:
     @property
     def options(self) -> dict[str, int]:
         return {
+            "image_token_allowance": self._image_token_allowance,
             "max_input_tokens": self._budget.max_estimated_input_tokens,
             "target_input_tokens": self._budget.target_estimated_input_tokens,
             "reserve_output_tokens": self._budget.reserve_output_tokens,
@@ -74,6 +79,9 @@ class SlidingWindowPolicy:
             "image_keep_n": self._min_recent_tool_images,
             "image_eviction_batch": self._image_eviction_batch_size,
         }
+
+    def _estimate_tokens(self, value: object) -> int:
+        return estimate_tokens(value, image_token_allowance=self._image_token_allowance)
 
     def select(self, request: ContextRequest) -> ContextDecision:
         if request.body.get("previous_response_id"):
@@ -89,7 +97,7 @@ class SlidingWindowPolicy:
             # Validate the complete native history before eviction can hide a bad pair.
             native_blocks = gemini.build_blocks(request.items)
 
-        before = estimate_tokens(request.body)
+        before = self._estimate_tokens(request.body)
         item_ids = tuple(f"item_{index:04d}" for index, _ in enumerate(request.items))
 
         # Evict old images in batches independently of the token threshold.
@@ -100,9 +108,11 @@ class SlidingWindowPolicy:
             keep_n=self._min_recent_tool_images,
             batch_size=self._image_eviction_batch_size,
         )
-        after_images = estimate_tokens(image_request.body)
+        after_images = self._estimate_tokens(image_request.body)
         # Preserve requested text and calls while retaining the image window.
-        if request.preserve_history or after_images <= self._budget.trigger_tokens:
+        if request.preserve_history and after_images > self._budget.trigger_tokens:
+            raise ContextBudgetExceeded("preserved context exceeds input budget")
+        if after_images <= self._budget.trigger_tokens:
             return ContextDecision(
                 request=image_request,
                 policy=self.name,
@@ -140,12 +150,12 @@ class SlidingWindowPolicy:
             if index in protected:
                 continue
             kept.remove(index)
-            after = estimate_tokens(
+            after = self._estimate_tokens(
                 _request_with_blocks(image_request, blocks, kept).body
             )
 
         effective = _request_with_blocks(image_request, blocks, kept)
-        after = estimate_tokens(effective.body)
+        after = self._estimate_tokens(effective.body)
         if after > self._budget.target_tokens:
             raise ContextBudgetExceeded(
                 "pinned context exceeds target_estimated_input_tokens: "

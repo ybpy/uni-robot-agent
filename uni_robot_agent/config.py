@@ -97,7 +97,7 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
             "context budget/image options require a non-identity context policy"
         )
     policy_options = {
-        "observation_window": {"--context-observation-horizon", "--context-image-token-allowance"},
+        "observation_window": {"--context-observation-horizon"},
         "sliding_window": {"--context-target-input-tokens", "--context-keep-observation-blocks",
                            "--context-min-recent-tool-images", "--context-image-eviction-batch-size"},
     }
@@ -198,6 +198,7 @@ def resolve_context_config(args) -> dict:
             "keep_recent_blocks": args.context_keep_recent_blocks,
             "keep_observation_blocks": args.context_keep_observation_blocks,
             "min_recent_tool_images": args.context_min_recent_tool_images,
+            "image_token_allowance": args.context_image_token_allowance,
             "image_eviction_batch_size": args.context_image_eviction_batch_size,
         }
     if policy == "observation_window":
