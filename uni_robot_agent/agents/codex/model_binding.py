@@ -69,6 +69,8 @@ def _tool_calls_from_codex_response(
 ) -> tuple[dict[str, Any], ...]:
     decoded = response.decode("utf-8", errors="replace")
     payloads: list[dict[str, Any]] = []
+    streamed: dict[int, dict[str, Any]] = {}
+    completed_output: list[dict[str, Any]] = []
     if any(line.startswith("data:") for line in decoded.splitlines()):
         for line in decoded.splitlines():
             if not line.startswith("data:"):
@@ -83,12 +85,12 @@ def _tool_calls_from_codex_response(
             if event.get("type") == "response.completed":
                 completed = event.get("response")
                 if isinstance(completed, dict):
-                    payloads = [completed]
-                    break
+                    completed_output = completed.get("output") or []
             if event.get("type") == "response.output_item.done":
                 item = event.get("item")
                 if isinstance(item, dict):
-                    payloads.append({"output": [item]})
+                    index = event.get("output_index", len(streamed))
+                    streamed[index] = item
     else:
         try:
             payload = json.loads(response)
@@ -96,6 +98,12 @@ def _tool_calls_from_codex_response(
             payload = None
         if isinstance(payload, dict):
             payloads.append(payload)
+
+    if streamed or completed_output:
+        # The SDK executes streamed identities; completion summaries are only fallback.
+        merged = {i: item for i, item in enumerate(completed_output)}
+        merged.update(streamed)
+        payloads = [{"output": [merged[i] for i in sorted(merged)]}]
 
     calls: list[dict[str, Any]] = []
     seen: set[Any] = set()
