@@ -24,6 +24,12 @@ class CodexConfig:
 
     @classmethod
     def resolve_defaults(cls, args):
+        from uni_robot_agent.config import runtime_env, _nonnegative, _positive
+        if getattr(args, "provider_max_output_tokens", None) is None:
+            value = runtime_env("PROVIDER_MAX_OUTPUT_TOKENS")
+            args.provider_max_output_tokens = _positive(value) if value is not None else None
+        if getattr(args, "codex_auto_continue", None) is None:
+            args.codex_auto_continue = _nonnegative(runtime_env("CODEX_AUTO_CONTINUE", "0"))
         if args.reasoning_effort is None:
             args.reasoning_effort = "max"
         if args.mcp_timeout_s is None:
@@ -32,9 +38,13 @@ class CodexConfig:
     @classmethod
     def add_cli_arguments(cls, parser) -> None:
         import argparse
-        from uni_robot_agent.config import _positive
+        from uni_robot_agent.config import _positive, _nonnegative
 
         options = parser.add_argument_group("Codex model and SDK")
+        options.add_argument("--provider-max-output-tokens", type=_positive,
+                            help="Cap each passthrough.responses generation")
+        options.add_argument("--codex-auto-continue", type=_nonnegative,
+                            help="Maximum same-thread continuation prompts without finish (default: 0)")
         options.add_argument(
             "--agent-python",
             help="Python executable whose directory is prepended to Codex shell PATH; disables login shells and shell snapshots",
@@ -61,6 +71,9 @@ class CodexConfig:
     @classmethod
     def validate_config(cls, args, explicit: set[str]) -> None:
         args.agent_python = validate_agent_python(args.agent_python)
+        if args.provider_max_output_tokens is not None and (
+                args.provider_profile != "passthrough.responses" or not args.provider_url):
+            raise ValueError("--provider-max-output-tokens requires passthrough.responses and a provider URL")
         model_parallel_explicit = bool(
             explicit
             & {
@@ -81,6 +94,8 @@ class CodexConfig:
     @classmethod
     def config_options(cls, args) -> dict[str, Any]:
         return {
+            "max_output_tokens": args.provider_max_output_tokens,
+            "auto_continue": args.codex_auto_continue,
             "reasoning_effort": args.reasoning_effort,
             "api_key": args._api_key,
             "mcp_timeout_s": args.mcp_timeout_s,

@@ -255,6 +255,8 @@ class AgentConfig(BaseModel):
     model_parallel_tool_calls: bool = True
     context_policy: Literal["identity", "sliding_window", "observation_window"] = "identity"
     context_observation_horizon: int = Field(default=2, gt=0)
+    provider_max_output_tokens: int | None = Field(default=None, gt=0)
+    codex_auto_continue: int | None = Field(default=None, ge=0)
     context_image_token_allowance: int = Field(default=1536, gt=0)
     context_max_input_tokens: int | None = Field(default=None, gt=0)
     context_target_input_tokens: int | None = Field(default=None, gt=0)

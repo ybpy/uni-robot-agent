@@ -155,3 +155,25 @@ actions and completion remain in programs. Cancellation revokes new calls throug
 either entry, and completion
 requires its executed finish receipt plus normal SDK termination. See
 [Code as Policy](code-as-policy.md) for the program API and lifecycle.
+
+### Bounded continuation for local Responses providers
+
+Codex accepts `--provider-max-output-tokens` (or
+`UNI_ROBOT_AGENT_PROVIDER_MAX_OUTPUT_TOKENS`) with
+`passthrough.responses`. This caps each generation without increasing a smaller
+client-specified limit. Other profiles reject this option.
+
+Opt into `--codex-auto-continue 3` (or `UNI_ROBOT_AGENT_CODEX_AUTO_CONTINUE=3`)
+to append at most three continuation prompts to the same SDK thread when it
+ends without `finish`, including empty or reasoning-only responses. The default
+is zero. Continuations preserve history and accumulated turn counts; they do
+not replay robot actions or reset the episode deadline. Finish, cancellation,
+errors, and turn limits stop continuation. Each prompt emits a
+`ReasoningSummary` beginning with "Harness continuation" for audit/counting.
+Exhaustion still reports `agent_stopped_early`; continuation is not a success
+verdict and cannot guarantee task completion.
+
+For multimodal sliding windows, `--context-image-token-allowance` applies per
+image rather than to base64 transport bytes. Input token estimates remain
+estimates, not an exact provider tokenizer; choose input/output budgets with
+headroom for the model's visual tokenization and prompt templates.

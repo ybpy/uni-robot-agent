@@ -49,11 +49,17 @@ class CodexAgent(CodexConfig):
         base_prompt: str = "robot",
         web_search: str | None = None,
         agent_python: str | None = None,
+        max_output_tokens: int | None = None,
+        auto_continue: int = 0,
     ):
         if reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
         if base_prompt not in BASE_PROMPTS:
             raise ValueError(f"unsupported Codex base prompt: {base_prompt}")
+        if auto_continue < 0:
+            raise ValueError("auto_continue cannot be negative")
+        self._auto_continue = auto_continue
+        self._max_output_tokens = max_output_tokens
         self._model = model
         self._timeout_s = timeout_s
         self._deadline = None if timeout_s is None else time.monotonic() + timeout_s
@@ -76,8 +82,14 @@ class CodexAgent(CodexConfig):
 
 
     def model_runtime(self, profile, event_bus=None):
+        adapter = build_provider_adapter(profile, client_protocol=self.model_protocol)
+        if self._max_output_tokens is not None:
+            if profile != "passthrough.responses":
+                raise ValueError("max_output_tokens requires passthrough.responses")
+            from uni_robot_agent.provider.backends.passthrough import PassthroughAdapter
+            adapter = PassthroughAdapter("responses", max_output_tokens=self._max_output_tokens)
         return ModelRuntime(
-            "codex_responses", build_provider_adapter(profile, client_protocol=self.model_protocol), ResponsesProtocol(),
+            "codex_responses", adapter, ResponsesProtocol(),
             self.responses_binding(event_bus), finalize_model_records,
         )
 
@@ -240,7 +252,7 @@ class CodexAgent(CodexConfig):
         def run_worker():
             try:
                 self._run_sdk_session(openai_codex, codex_config, turn_options,
-                    turn_input, max_turns, state, event_bus, sdk_events)
+                    turn_input, max_turns, state, event_bus, sdk_events, self._auto_continue)
             finally:
                 stopped.set()
 
@@ -325,6 +337,7 @@ class CodexAgent(CodexConfig):
         state: dict[str, Any],
         event_bus: EventBus | None,
         sdk_events: CodexAgentEventAdapter | None = None,
+        auto_continue: int = 0,
     ) -> None:
         """Run the Codex session in a worker thread."""
         bus = event_bus
@@ -363,16 +376,9 @@ class CodexAgent(CodexConfig):
                     else nullcontext()
                 )
                 with source:
-                    turn = thread.turn(turn_input, **turn_options)
-                    state["turn"] = turn
-                    _consume_main_turn(
-                        turn,
-                        state,
-                        texts,
-                        max_turns,
-                        bus,
-                        sdk_events,
-                    )
+                    _run_main_turns(thread, turn_input, turn_options, state, texts,
+                                    max_turns, bus, sdk_events, auto_continue)
+
         except Exception as e:
             # Interrupting an SDK stream can raise while unwinding the expected stop.
             if state.get("stop_reason") in {"max_turns", "wall_time_limit"}:
@@ -395,6 +401,39 @@ class CodexAgent(CodexConfig):
                 codex.close()
             except Exception:
                 pass
+
+
+def _run_main_turns(thread, turn_input, turn_options, state, texts,
+                    max_turns, bus, sdk_events, auto_continue):
+    """Continue an idle SDK thread without replaying any acknowledged action."""
+    state["auto_continuations"] = 0
+    while not state.get("stop_reason"):
+        state["completed"] = False
+        state["pending_reasoning"] = False
+        turn = thread.turn(turn_input, **turn_options)
+        state["turn"] = turn
+        _consume_main_turn(turn, state, texts, max_turns, bus, sdk_events)
+        if state.get("finish_request") is not None or state.get("stop_reason") or state.get("error"):
+            return
+        if max_turns > 0 and state["turns"] >= max_turns:
+            state["stop_reason"] = "max_turns"
+            return
+        if state["auto_continuations"] >= auto_continue:
+            # Disabled continuation preserves Session/Code-as-Policy finalization.
+            if auto_continue > 0:
+                state["stop_reason"] = "agent_stopped_early"
+            return
+        state["auto_continuations"] += 1
+        notice = f"Harness continuation {state['auto_continuations']}/{auto_continue}: SDK ended without finish."
+        logger.warning(notice)
+        if bus:
+            bus.emit(ReasoningSummary(text=notice))
+        turn_input = (
+            "Your turn ended without calling finish. Continue the robot task from the current "
+            "state. Read pending tool results before acting; do not repeat already executed "
+            "actions. If the task is complete or cannot continue, explicitly call finish with "
+            "an honest summary. Return executable tool calls rather than only reasoning."
+        )
 
 
 def _consume_main_turn(

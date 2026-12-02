@@ -18,9 +18,12 @@ def responses_url(upstream_base_url: str, request_path: str) -> str:
 
 
 class PassthroughAdapter:
-    def __init__(self, protocol: str):
+    def __init__(self, protocol: str, *, max_output_tokens: int | None = None):
         if protocol not in {"responses", "messages"}:
             raise ValueError(f"Unsupported passthrough protocol: {protocol}")
+        if max_output_tokens is not None and (protocol != "responses" or max_output_tokens < 1):
+            raise ValueError("max_output_tokens requires responses and a positive value")
+        self.max_output_tokens = max_output_tokens
         self.protocol = protocol
 
     @property
@@ -40,7 +43,11 @@ class PassthroughAdapter:
         return base + suffix + ("?" + parsed.query if parsed.query else "")
 
     def encode_request(self, request):
-        return EncodedRequest(request, {}, request)
+        effective = dict(request)
+        if self.max_output_tokens is not None:
+            requested = effective.get("max_output_tokens")
+            effective["max_output_tokens"] = min(requested, self.max_output_tokens) if isinstance(requested, int) and requested > 0 else self.max_output_tokens
+        return EncodedRequest(effective, {}, request)
 
     def decode_response(self, response, decode_state):
         return DecodedResponse(response, response)
